@@ -98,25 +98,31 @@ func (peer *Peer) SendKeepalive() {
 	peer.SendStagedPackets()
 }
 
-func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
+func (peer *Peer) SendHandshakeInitiation(isRetry bool, force bool) error {
 	if !isRetry {
 		peer.timers.handshakeAttempts.Store(0)
 	}
 
-	peer.handshake.mutex.RLock()
-	if time.Since(peer.handshake.lastSentHandshake) < RekeyTimeout {
+	if !force {
+		peer.handshake.mutex.RLock()
+		if time.Since(peer.handshake.lastSentHandshake) < RekeyTimeout {
+			peer.handshake.mutex.RUnlock()
+			return nil
+		}
 		peer.handshake.mutex.RUnlock()
-		return nil
-	}
-	peer.handshake.mutex.RUnlock()
 
-	peer.handshake.mutex.Lock()
-	if time.Since(peer.handshake.lastSentHandshake) < RekeyTimeout {
+		peer.handshake.mutex.Lock()
+		if time.Since(peer.handshake.lastSentHandshake) < RekeyTimeout {
+			peer.handshake.mutex.Unlock()
+			return nil
+		}
+		peer.handshake.lastSentHandshake = time.Now()
 		peer.handshake.mutex.Unlock()
-		return nil
+	} else {
+		peer.handshake.mutex.Lock()
+		peer.handshake.lastSentHandshake = time.Now()
+		peer.handshake.mutex.Unlock()
 	}
-	peer.handshake.lastSentHandshake = time.Now()
-	peer.handshake.mutex.Unlock()
 
 	peer.device.log.Verbosef("%v - Sending handshake initiation", peer)
 
@@ -262,7 +268,7 @@ func (peer *Peer) keepKeyFreshSending() {
 	}
 	nonce := keypair.sendNonce.Load()
 	if nonce > RekeyAfterMessages || (keypair.isInitiator && time.Since(keypair.created) > RekeyAfterTime) {
-		peer.SendHandshakeInitiation(false)
+		peer.SendHandshakeInitiation(false, false)
 	}
 }
 
@@ -405,7 +411,12 @@ top:
 
 	keypair := peer.keypairs.Current()
 	if keypair == nil || keypair.sendNonce.Load() >= RejectAfterMessages || time.Since(keypair.created) >= RejectAfterTime {
-		peer.SendHandshakeInitiation(false)
+		peer.SendHandshakeInitiation(false, false)
+		return
+	}
+
+	if peer.consumeEndpointReinitiateOnTx() {
+		peer.SendHandshakeInitiation(false, true)
 		return
 	}
 
