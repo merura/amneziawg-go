@@ -29,6 +29,7 @@ type Peer struct {
 		sync.Mutex
 		val            conn.Endpoint
 		clearSrcOnTx   bool // signal to val.ClearSrc() prior to next packet transmission
+		reinitiateOnTx bool // trigger handshake initiation before sending staged packets
 		disableRoaming bool
 	}
 
@@ -102,6 +103,7 @@ func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
 	peer.endpoint.val = nil
 	peer.endpoint.disableRoaming = false
 	peer.endpoint.clearSrcOnTx = false
+	peer.endpoint.reinitiateOnTx = false
 	peer.endpoint.Unlock()
 
 	// init timers
@@ -276,11 +278,31 @@ func (peer *Peer) Stop() {
 	peer.ZeroAndFlushAll()
 }
 
+func endpointTupleChanged(current, next conn.Endpoint) bool {
+	if current == nil || next == nil {
+		return false
+	}
+	return current.DstToString() != next.DstToString() || current.SrcToString() != next.SrcToString()
+}
+
 func (peer *Peer) SetEndpointFromPacket(endpoint conn.Endpoint) {
 	peer.endpoint.Lock()
 	defer peer.endpoint.Unlock()
 	if peer.endpoint.disableRoaming {
 		return
+	}
+	peer.endpoint.clearSrcOnTx = false
+	peer.endpoint.val = endpoint
+}
+
+func (peer *Peer) SetEndpointFromTransportPacket(endpoint conn.Endpoint) {
+	peer.endpoint.Lock()
+	defer peer.endpoint.Unlock()
+	if peer.endpoint.disableRoaming {
+		return
+	}
+	if endpointTupleChanged(peer.endpoint.val, endpoint) {
+		peer.endpoint.reinitiateOnTx = true
 	}
 	peer.endpoint.clearSrcOnTx = false
 	peer.endpoint.val = endpoint
@@ -293,4 +315,24 @@ func (peer *Peer) markEndpointSrcForClearing() {
 		return
 	}
 	peer.endpoint.clearSrcOnTx = true
+}
+
+func (peer *Peer) markEndpointTupleChangedForTx() {
+	peer.endpoint.Lock()
+	defer peer.endpoint.Unlock()
+	if peer.endpoint.val == nil {
+		return
+	}
+	peer.endpoint.clearSrcOnTx = true
+	peer.endpoint.reinitiateOnTx = true
+}
+
+func (peer *Peer) consumeEndpointReinitiateOnTx() bool {
+	peer.endpoint.Lock()
+	defer peer.endpoint.Unlock()
+	if !peer.endpoint.reinitiateOnTx {
+		return false
+	}
+	peer.endpoint.reinitiateOnTx = false
+	return true
 }
